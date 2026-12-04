@@ -1,0 +1,62 @@
+name: daily-pass
+x-runtime: &runtime
+  build: &build
+    context: .
+    target: runtime
+  init: true
+  image: ${COMPOSE_PROJECT_NAME}-yii:local
+  environment: &env
+    PHP_CLI_SERVER_WORKERS: "8"
+    DATABASE: /data/state.db
+    APPLICATION_ID: ${APPLICATION_ID:-}
+    CARRIER_PASSWORD: ${CARRIER_PASSWORD:-}
+  healthcheck:
+    test: ["CMD", "php", "-r", "exit(file_get_contents('http://127.0.0.1:8080/health') === '{\"ready\":true}' ? 0 : 1);"]
+    interval: 2s
+    timeout: 3s
+    retries: 20
+
+services:
+  credentials:
+    image: ${COMPOSE_PROJECT_NAME}-yii:local
+    build: *build
+    command: ["php", "bin/credentials.php"]
+    volumes:
+      - credentials:/run/carrier
+  platform-mock:
+    <<: *runtime
+    environment:
+      <<: *env
+      APP_COMPONENT: platform-mock
+      SERVICE_URL: http://service:8080
+    ports: ["127.0.0.1:${MOCK_PORT:-18081}:8080"]
+    volumes:
+      - credentials:/run/carrier:ro
+      - mock-data:/data
+    depends_on:
+      credentials: {condition: service_completed_successfully}
+  service:
+    <<: *runtime
+    environment:
+      <<: *env
+      APP_COMPONENT: service
+      UNREGISTER_BLOCKS_PENDING_DEBITS: "1"
+      PLATFORM_URL: http://platform-mock:8080
+      DAILY_FEE: ${DAILY_FEE:-5.00}
+      RETRY_SECONDS: ${RETRY_SECONDS:-30}
+    ports: ["127.0.0.1:${SERVICE_PORT:-18080}:8080"]
+    volumes:
+      - credentials:/run/carrier:ro
+      - service-data:/data
+    depends_on:
+      platform-mock: {condition: service_healthy}
+  behat:
+    profiles: [test]
+    build: ./tests
+    depends_on:
+      service: {condition: service_healthy}
+
+volumes:
+  service-data:
+  mock-data:
+  credentials:

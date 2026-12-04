@@ -1,0 +1,12 @@
+{
+    "name": "daily-pass/acceptance",
+    "description": "Black-box HTTP scenarios for Daily Pass",
+    "type": "project",
+    "require": {
+        "imbo/behat-api-extension": "^6.1.3"
+    },
+    "config": {
+        "platform": {"php": "8.3.0"},
+        "sort-packages": true
+    }
+}

@@ -1,0 +1,9 @@
+default:
+  extensions:
+    Imbo\BehatApiExtension:
+      apiClient:
+        base_uri: http://service:8080
+  suites:
+    default:
+      contexts:
+        - Imbo\BehatApiExtension\Context\ApiContext

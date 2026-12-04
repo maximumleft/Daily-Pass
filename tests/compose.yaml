@@ -1,0 +1,49 @@
+x-covered: &covered
+  image: daily-pass-yii-coverage:local
+  build:
+    context: .
+    target: coverage
+
+services:
+  credentials:
+    <<: *covered
+    volumes:
+      - metrics:/metrics
+  service:
+    <<: *covered
+    environment:
+      UNREGISTER_BLOCKS_PENDING_DEBITS: ${TEST_STOP_BARRIER:-1}
+      LD_PRELOAD: /usr/local/lib/clock.so
+      FAKETIME: ${TEST_CLOCK_OFFSET:-+0}
+      FAKETIME_DONT_FAKE_MONOTONIC: "1"
+    volumes: [metrics:/metrics]
+  platform-mock:
+    <<: *covered
+    volumes: [metrics:/metrics]
+  behat:
+    image: daily-pass-behat:local
+    configs:
+      - source: debit-request
+        target: /fixtures/debit.json
+      - source: invalid-recipient
+        target: /fixtures/recipients.json
+      - source: invalid-amount
+        target: /fixtures/amount.json
+  report:
+    <<: *covered
+    volumes:
+      - metrics:/metrics
+
+volumes:
+  metrics:
+
+configs:
+  debit-request:
+    content: |
+      {"applicationId":"${APPLICATION_ID}","password":"${CARRIER_PASSWORD}","externalTrxId":"demo-replay","subscriberId":"alias-replay","paymentInstrumentName":"Mobile Account","amount":"5.00","currency":"XTS"}
+  invalid-amount:
+    content: |
+      {"applicationId":"${APPLICATION_ID}","password":"${CARRIER_PASSWORD}","externalTrxId":"invalid-amount","subscriberId":"alias-invalid","paymentInstrumentName":"Mobile Account","amount":"5.001","currency":"XTS"}
+  invalid-recipient:
+    content: |
+      {"applicationId":"${APPLICATION_ID}","password":"${CARRIER_PASSWORD}","destinationAddresses":["tel:707",null],"message":"Example","encoding":"0","version":"1.0"}

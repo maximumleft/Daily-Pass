@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+project="daily-pass-test-$(date +%s)-$$"
+random_hex() {
+    od -An -N24 -tx1 /dev/urandom | tr -d ' [:space:]'
+}
+APPLICATION_ID=$(random_hex)
+CARRIER_PASSWORD=$(random_hex)
+export APPLICATION_ID CARRIER_PASSWORD
+export TEST_STOP_BARRIER=1 TEST_CLOCK_OFFSET=+0
+export MOCK_PORT=0 SERVICE_PORT=0 RETRY_SECONDS=1 DAILY_FEE=5.00
+compose() {
+    docker compose -p "$project" -f compose.yaml -f tests/compose.yaml "$@"
+}
+trap 'compose down -v --remove-orphans' EXIT
+compose build service behat
+compose up -d --wait service
+compose run --rm --no-deps behat --tags '~@before-restart&&~@after-restart&&~@storage-outage&&~@next-day&&~@without-barrier' --format progress
+compose run --rm --no-deps behat --tags @before-restart --format progress
+compose restart service
+compose restart platform-mock
+compose up -d --wait service
+compose run --rm --no-deps behat --tags @after-restart --format progress
+export TEST_CLOCK_OFFSET=+1d
+compose up -d --no-deps --wait service
+compose run --rm --no-deps behat --tags @next-day --format progress
+export TEST_STOP_BARRIER=0
+compose up -d --no-deps --wait service
+compose run --rm --no-deps behat --tags @without-barrier --format progress
+compose exec -T service mv /data/state.db /data/offline.db
+compose run --rm --no-deps behat --tags @storage-outage --format progress
+compose stop service platform-mock
+compose run --rm --no-deps report php /instrument/report.php

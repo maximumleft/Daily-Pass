@@ -1,0 +1,23 @@
+{
+    "name": "daily-pass/carrier-billing",
+    "type": "project",
+    "require": {
+        "php": "^8.2",
+        "ext-pdo_sqlite": "*",
+        "ext-curl": "*",
+        "yiisoft/yii-http": "^1.0",
+        "yiisoft/router-fastroute": "^3.0",
+        "yiisoft/di": "^1.0",
+        "nyholm/psr7": "^1.8",
+        "nyholm/psr7-server": "^1.1",
+        "laminas/laminas-httphandlerrunner": "^2.10"
+    },
+    "autoload": {
+        "psr-4": {
+            "DailyPass\\Shared\\": "shared/",
+            "DailyPass\\Service\\": "service/",
+            "DailyPass\\Operator\\": "platform-mock/"
+        }
+    },
+    "config": {"sort-packages": true, "allow-plugins": false}
+}

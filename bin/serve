@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+php bin/init.php
+exec php -d display_errors=0 -S 0.0.0.0:8080 -t public
