@@ -4,14 +4,19 @@ declare(strict_types=1);
 namespace DailyPass\Service;
 
 use DailyPass\Shared\{Carrier, Input, Problem, Store};
-use PDO;
 
 final class Billing
 {
     private string $fee;
     private float $backoff;
 
-    public function __construct(private Store $db, private Subscriptions $subscriptions)
+    public function __construct(
+        private Store $db,
+        private Subscriptions $subscriptions,
+        private SubscriberRepository $subscribers,
+        private JobRepository $jobs,
+        private ChargeAttemptRepository $attempts
+    )
     {
         $this->fee = Input::amount(getenv('DAILY_FEE'));
         $this->backoff = (float) getenv('RETRY_SECONDS');
@@ -20,15 +25,14 @@ final class Billing
 
     public function job(string $name): array
     {
-        $row = $this->db->query('SELECT * FROM job WHERE id=?', [$name])->fetch();
+        $row = $this->jobs->find($name);
         Problem::check($row, 'Unknown job', 404);
         return $row;
     }
 
     public function start(string $name): array
     {
-        $added = $this->db->query("INSERT OR IGNORE INTO job VALUES (?,?,'RUNNING')", [$name, gmdate('Y-m-d')]);
-        if ($added->rowCount()) {
+        if ($this->jobs->startIfNew($name, gmdate('Y-m-d'))) {
             exec('php /app/bin/job.php ' . escapeshellarg($name) . ' </dev/null >/proc/1/fd/2 2>&1 &');
         }
         return $this->job($name);
@@ -36,72 +40,101 @@ final class Billing
 
     public function run(string $name): void
     {
-        $state = 'FAILED';
+        $state = JobRepository::FAILED;
         try {
-            $day = $this->job($name)['day'];
-            $ids = $this->db->query("SELECT id FROM subscriber WHERE state='ACTIVE' ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
-            $pending = array_fill_keys($ids, 0.0);
-            while ($pending) {
-                asort($pending, SORT_NUMERIC);
-                $id = (string) array_key_first($pending);
-                usleep((int) (max(0, $pending[$id] - microtime(true)) * 1_000_000));
-                unset($pending[$id]);
-                $retry = $this->subscriptions->locked($id, fn () => $this->charge($id, $day));
-                if ($retry !== null) {
-                    $pending[$id] = $retry;
-                }
-            }
-            $state = 'DONE';
+            $this->chargeActiveSubscribers($this->job($name)['day']);
+            $state = JobRepository::DONE;
         } finally {
-            $this->db->query('UPDATE job SET state=? WHERE id=?', [$state, $name]);
+            $this->jobs->finish($name, $state);
         }
     }
 
-    private function charge(string $id, string $day): ?float
+    private function chargeActiveSubscribers(string $day): void
     {
-        if ($this->subscriptions->current($id)['state'] !== 'ACTIVE' || $day !== gmdate('Y-m-d')) {
+        $pending = array_fill_keys($this->subscribers->activeIds(), 0.0);
+        while ($pending) {
+            asort($pending, SORT_NUMERIC);
+            $id = (string) array_key_first($pending);
+            $delay = max(0, $pending[$id] - microtime(true));
+            usleep((int) ($delay * 1_000_000));
+            unset($pending[$id]);
+
+            $retryAt = $this->subscriptions->locked($id, fn () => $this->charge($id, $day));
+            if ($retryAt !== null) {
+                $pending[$id] = $retryAt;
+            }
+        }
+    }
+
+    private function charge(string $subscriber, string $day): ?float
+    {
+        if (!$this->canChargeToday($subscriber, $day)) {
             return null;
         }
-        $previous = $this->db->query('SELECT sequence,retryAt FROM attempt WHERE subscriber=? AND day=?
-            ORDER BY sequence DESC LIMIT 1', [$id, $day])->fetch();
-        if ($previous && ($previous['retryAt'] === null || $previous['retryAt'] > microtime(true))) {
+        $previous = $this->attempts->latest($subscriber, $day);
+        if ($previous && !$this->retryIsDue($previous)) {
             return $previous['retryAt'];
         }
-        $number = ($previous['sequence'] ?? 0) + 1;
-        $key = hash('sha256', "daily-pass/$day/$id");
-        $attempt = $this->db->query("INSERT INTO attempt(subscriber,day,sequence,externalTrxId,status,started)
-            VALUES (?,?,?,?,'PENDING',?) RETURNING id", [$id, $day, $number, $key, Input::now()])->fetchColumn();
 
-        try {
-            $result = Carrier::request('/caas/direct/debit', [
-                'subscriberId' => $id, 'externalTrxId' => $key, 'paymentInstrumentName' => 'Mobile Account',
-                'currency' => 'XTS', 'amount' => $this->fee,
-            ]);
-            $code = $result['statusCode'];
-            $reference = $result['referenceId'] ?? null;
-            Problem::check($code !== 'S1000' || (($result['externalTrxId'] ?? null) === $key
-                && is_string($reference) && $reference !== ''), 'Unconfirmed debit');
-        } catch (Problem) {
-            $code = 'UNKNOWN';
-            $reference = null;
+        $sequence = ($previous['sequence'] ?? 0) + 1;
+        $key = hash('sha256', "daily-pass/$day/$subscriber");
+        $attempt = $this->attempts->createPending($subscriber, $day, $sequence, $key, Input::now());
+        $result = $this->requestDebit($subscriber, $key);
+        $retryAt = $this->nextRetryAt($result['statusCode'], $sequence);
+
+        $this->recordDebitResult($subscriber, $attempt, $result, $retryAt);
+        if ($result['statusCode'] === Carrier::SUCCESS) {
+            $this->sendReceipt($subscriber, $attempt, $result['referenceId']);
         }
-        $retry = in_array($code, ['E1318', 'E1326'], true) && $number < 3
-            ? microtime(true) + $this->backoff * 2 ** ($number - 1) : null;
-        $this->db->atomic(function () use ($code, $reference, $retry, $attempt, $id) {
-            $this->db->query('UPDATE attempt SET status=?,referenceId=?,retryAt=? WHERE id=?', [$code, $reference, $retry, $attempt]);
-            if ($code === 'E1308') {
-                $this->subscriptions->change($id, 'SUSPENDED', Input::now());
+        return $retryAt;
+    }
+
+    private function canChargeToday(string $subscriber, string $day): bool
+    {
+        return $this->subscribers->find($subscriber)['state'] === SubscriberRepository::ACTIVE && $day === gmdate('Y-m-d');
+    }
+
+    private function retryIsDue(array $previous): bool
+    {
+        return $previous['retryAt'] !== null && $previous['retryAt'] <= microtime(true);
+    }
+
+    private function requestDebit(string $subscriber, string $key): array
+    {
+        try {
+            return Carrier::debit($subscriber, $this->fee, $key);
+        } catch (Problem) {
+            return ['statusCode' => ChargeAttemptRepository::UNKNOWN];
+        }
+    }
+
+    private function nextRetryAt(string $code, int $sequence): ?float
+    {
+        if ($sequence >= 3 || !in_array($code, [Carrier::RATE_LIMIT_EXCEEDED, Carrier::INSUFFICIENT_BALANCE], true)) {
+            return null;
+        }
+        return microtime(true) + $this->backoff * 2 ** ($sequence - 1);
+    }
+
+    private function recordDebitResult(string $subscriber, int $attempt, array $result, ?float $retryAt): void
+    {
+        $this->db->atomic(function () use ($subscriber, $attempt, $result, $retryAt) {
+            $code = $result['statusCode'];
+            $this->attempts->recordResult($attempt, $code, $result['referenceId'] ?? null, $retryAt);
+            if ($code === Carrier::PERMANENT_CHARGING_ERROR) {
+                $this->subscribers->changeState($subscriber, SubscriberRepository::SUSPENDED, Input::now());
             }
         });
-        if ($code === 'S1000') {
-            try {
-                Carrier::sms($id, "Daily Pass: {$this->fee} XTS. Reference $reference");
-                $receipt = 'SENT';
-            } catch (Problem) {
-                $receipt = 'UNCONFIRMED';
-            }
-            $this->db->query('UPDATE attempt SET receipt=? WHERE id=?', [$receipt, $attempt]);
+    }
+
+    private function sendReceipt(string $subscriber, int $attempt, string $reference): void
+    {
+        try {
+            Carrier::sms($subscriber, "Daily Pass: {$this->fee} XTS. Reference $reference");
+            $status = ChargeAttemptRepository::RECEIPT_SENT;
+        } catch (Problem) {
+            $status = ChargeAttemptRepository::RECEIPT_UNCONFIRMED;
         }
-        return $retry;
+        $this->attempts->recordReceipt($attempt, $status);
     }
 }

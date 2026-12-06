@@ -29,11 +29,17 @@ final class Input
 
     public static function eventTime(mixed $value): string
     {
+        $timestamp = self::parseEventTime($value);
+        $utc = $timestamp->setTimezone(new DateTimeZone('UTC'));
+        return $utc->format(str_contains($value, '.') ? 'Y-m-d\TH:i:s.uP' : 'Y-m-d\TH:i:sP');
+    }
+
+    private static function parseEventTime(mixed $value): DateTimeImmutable
+    {
         Problem::check(is_string($value) && preg_match('/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/D', $value), 'Invalid timestamp');
         $parsed = date_parse($value);
         Problem::check(!$parsed['error_count'] && !$parsed['warning_count'], 'Invalid timestamp');
-        $utc = (new DateTimeImmutable($value))->setTimezone(new DateTimeZone('UTC'));
-        return str_replace('.000000+', '+', $utc->format('Y-m-d\TH:i:s.uP'));
+        return new DateTimeImmutable($value);
     }
 
     public static function wait(callable $condition, int $seconds): void

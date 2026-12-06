@@ -3,33 +3,45 @@ declare(strict_types=1);
 
 namespace DailyPass\Operator;
 
-use DailyPass\Shared\{Input, Problem, Store};
-use PDO;
+use DailyPass\Shared\{Carrier, Input, NotificationRepository, Problem, Store};
 
 final class Operator
 {
-    private const CODES = ['S1000' => 'Success', 'E1326' => 'Insufficient balance', 'E1308' => 'Permanent charging error',
-        'E1337' => 'Duplicate request', 'E1318' => 'Transaction limit exceeded'];
+    private const CODES = [
+        Carrier::SUCCESS => 'Success',
+        Carrier::INSUFFICIENT_BALANCE => 'Insufficient balance',
+        Carrier::PERMANENT_CHARGING_ERROR => 'Permanent charging error',
+        Carrier::DUPLICATE_REQUEST => 'Duplicate request',
+        Carrier::RATE_LIMIT_EXCEEDED => 'Transaction limit exceeded',
+    ];
+    private const FAULTS = [
+        'none', 'holdBeforeDebit', 'loseReply', 'loseSmsReply', 'omitReference', 'rejectSms', 'rejectSubscription',
+    ];
 
-    public function __construct(private Store $db) {}
-
-    private function settings(string $id): array|false
-    {
-        return $this->db->query('SELECT * FROM behavior WHERE subscriber=?', [$id])->fetch();
-    }
+    public function __construct(
+        private Store $db,
+        private BehaviorRepository $behavior,
+        private DebitRepository $debits,
+        private SubscriberRepository $subscribers,
+        private NotificationRepository $notifications
+    ) {}
 
     public function configure(string $id, array $body): void
     {
-        $codes = $body['codes'] ?? ['S1000'];
+        $codes = $body['codes'] ?? [Carrier::SUCCESS];
         $hold = $body['hold'] ?? false;
         $fault = $body['fault'] ?? 'none';
+        $this->validateResponseCodes($codes);
+        Problem::check(is_bool($hold) && in_array($fault, self::FAULTS, true), 'Invalid fault settings');
+        $this->behavior->configure($id, $codes, $hold, $fault);
+    }
+
+    private function validateResponseCodes(mixed $codes): void
+    {
         Problem::check(is_array($codes) && array_is_list($codes) && count($codes) > 0 && count($codes) <= 50, 'Invalid response codes');
         foreach ($codes as $code) {
             Problem::check(is_string($code) && isset(self::CODES[$code]), 'Invalid response codes');
         }
-        Problem::check(is_bool($hold) && in_array($fault, ['none', 'holdBeforeDebit', 'loseReply', 'loseSmsReply', 'omitReference', 'rejectSms', 'rejectSubscription'], true),
-            'Invalid fault settings');
-        $this->db->query('INSERT OR REPLACE INTO behavior VALUES (?,?,?,?)', [$id, json_encode($codes), (int) $hold, $fault]);
     }
 
     private function reply(string $code, array $fields = []): array
@@ -42,17 +54,37 @@ final class Operator
         $id = Input::subscriber($body['subscriberId'] ?? null);
         $action = $body['action'] ?? null;
         Problem::check(in_array($action, ['0', '1'], true), 'Invalid subscription action');
-        if (($this->settings($id)['fault'] ?? null) === 'rejectSubscription') {
-            return $this->reply('E1308');
+        if (($this->behavior->find($id)['fault'] ?? null) === 'rejectSubscription') {
+            return $this->reply(Carrier::PERMANENT_CHARGING_ERROR);
         }
-        $state = $action === '1' ? 'REGISTERED' : 'UNREGISTERED';
-        $this->db->atomic(function () use ($id, $state) {
-            $this->db->query('INSERT OR REPLACE INTO subscription VALUES (?,?)', [$id, $state]);
-            if ($state === 'UNREGISTERED') {
-                $this->db->query("UPDATE request SET status='REVOKED' WHERE subscriber=? AND status='RECEIVED'", [$id]);
+        $state = $action === '1' ? Carrier::REGISTERED : Carrier::UNREGISTERED;
+        $this->db->atomic(fn () => $this->changeSubscription($id, $state, $state === Carrier::UNREGISTERED));
+        return $this->reply(Carrier::SUCCESS, ['version' => '1.0', 'requestId' => bin2hex(random_bytes(16)), 'subscriptionStatus' => $state]);
+    }
+
+    public function applyNotification(string $id, mixed $event, mixed $timestamp): void
+    {
+        if (!in_array($event, [Carrier::REGISTERED, Carrier::UNREGISTERED], true)) {
+            return;
+        }
+        try {
+            $at = Input::eventTime($timestamp);
+        } catch (Problem) {
+            return;
+        }
+        $this->db->atomic(function () use ($id, $event, $at) {
+            if ($this->notifications->recordAndCheckIfLatest($id, $event, $at) && !$this->subscribers->explicitlyStopped($id)) {
+                $this->changeSubscription($id, $event, false);
             }
         });
-        return $this->reply('S1000', ['version' => '1.0', 'requestId' => bin2hex(random_bytes(16)), 'subscriptionStatus' => $state]);
+    }
+
+    private function changeSubscription(string $id, string $state, bool $stopped): void
+    {
+        $this->subscribers->setSubscription($id, $state, $stopped);
+        if ($state === Carrier::UNREGISTERED) {
+            $this->debits->revokePending($id);
+        }
     }
 
     public function sms(array $body): array
@@ -60,76 +92,90 @@ final class Operator
         $recipients = $body['destinationAddresses'] ?? null;
         $message = $body['message'] ?? null;
         Problem::check(is_array($recipients) && array_is_list($recipients) && $recipients && is_string($message) && $message !== '', 'Invalid SMS');
-        $result = $this->db->atomic(function () use ($recipients, $message) {
-            foreach ($recipients as $recipient) {
-                $id = Input::subscriber($recipient);
-                if (($this->settings($id)['fault'] ?? '') === 'rejectSms') {
-                    return $this->reply('E1308');
-                }
-            }
-            foreach ($recipients as $id) {
-                $this->db->query('INSERT INTO sms(subscriber,message) VALUES (?,?)', [$id, $message]);
-            }
-            return $this->reply('S1000');
-        });
-        Problem::check(($this->settings($recipients[0])['fault'] ?? null) !== 'loseSmsReply', 'SMS acknowledgement unavailable', 503);
+        $result = $this->db->atomic(fn () => $this->deliverSms($recipients, $message));
+        Problem::check(($this->behavior->find($recipients[0])['fault'] ?? null) !== 'loseSmsReply', 'SMS acknowledgement unavailable', 503);
         return $result;
     }
 
+    private function deliverSms(array $recipients, string $message): array
+    {
+        foreach ($recipients as $recipient) {
+            $id = Input::subscriber($recipient);
+            if (($this->behavior->find($id)['fault'] ?? '') === 'rejectSms') {
+                return $this->reply(Carrier::PERMANENT_CHARGING_ERROR);
+            }
+        }
+        foreach ($recipients as $id) {
+            $this->subscribers->recordSms($id, $message);
+        }
+        return $this->reply(Carrier::SUCCESS);
+    }
+
     public function debit(array $body): array
+    {
+        [$id, $amount, $key] = $this->parseDebitRequest($body);
+        $request = $this->debits->receive($id, $key);
+        $this->waitBeforeSettlement($id);
+
+        [$reply, $settings] = $this->db->atomic(fn () => $this->settleDebit($id, $amount, $key, $request));
+        $this->waitForDebitReply($id, $settings);
+        return $reply;
+    }
+
+    private function parseDebitRequest(array $body): array
     {
         $id = Input::subscriber($body['subscriberId'] ?? null);
         $amount = Input::amount($body['amount'] ?? null);
         $key = $body['externalTrxId'] ?? null;
         Problem::check(is_string($key) && $key !== '' && strlen($key) <= 128, 'Invalid externalTrxId');
-        Problem::check(($body['currency'] ?? null) === 'XTS' && ($body['paymentInstrumentName'] ?? null) === 'Mobile Account',
-            'Invalid payment instrument or currency');
-
-        $request = $this->db->query("INSERT INTO request(subscriber,externalTrxId,status) VALUES (?,?,'RECEIVED') RETURNING id",
-            [$id, $key])->fetchColumn();
-        if (($this->settings($id)['fault'] ?? null) === 'holdBeforeDebit') {
-            Input::wait(fn () => $this->settings($id)['fault'] !== 'holdBeforeDebit', 45);
-        }
-        [$response, $settings] = $this->db->atomic(function () use ($id, $amount, $key, $request) {
-            $settings = $this->settings($id);
-            $codes = json_decode($settings['codes'] ?? '["S1000"]', true, flags: JSON_THROW_ON_ERROR);
-            $fields = ['externalTrxId' => $key, 'timeStamp' => Input::now()];
-            if ($this->db->query('SELECT 1 FROM debit WHERE externalTrxId=?', [$key])->fetchColumn()) {
-                $code = 'E1337';
-            } elseif ($this->db->query("SELECT 1 FROM subscription WHERE subscriber=? AND state='UNREGISTERED'", [$id])->fetchColumn()
-                || $this->db->query("SELECT 1 FROM request WHERE id=? AND status='REVOKED'", [$request])->fetchColumn()) {
-                $code = 'E1308';
-            } else {
-                $code = array_shift($codes);
-                if ($codes) {
-                    $this->db->query('UPDATE behavior SET codes=? WHERE subscriber=?', [json_encode($codes), $id]);
-                }
-                if ($code === 'S1000') {
-                    $reference = bin2hex(random_bytes(16));
-                    $this->db->query('INSERT INTO debit VALUES (?,?,?,?,?)', [$key, $id, $amount, $reference, $fields['timeStamp']]);
-                    if (($settings['fault'] ?? null) !== 'omitReference') {
-                        $fields += ['referenceId' => $reference, 'internalTrxId' => $reference];
-                    }
-                }
-            }
-            $this->db->query('UPDATE request SET status=? WHERE id=?', [$code, $request]);
-            return [$this->reply($code, $fields), $settings];
-        });
-        if ($settings['hold'] ?? false) {
-            Input::wait(fn () => !$this->settings($id)['hold'], 10);
-        }
-        Problem::check(($settings['fault'] ?? null) !== 'loseReply', 'Response unavailable after processing', 503);
-        return $response;
+        $mobileAccount = ($body['paymentInstrumentName'] ?? null) === 'Mobile Account';
+        Problem::check(($body['currency'] ?? null) === 'XTS' && $mobileAccount, 'Invalid payment instrument or currency');
+        return [$id, $amount, $key];
     }
 
-    public function ledger(string $id): array
+    private function waitBeforeSettlement(string $id): void
     {
-        $charges = $this->db->query('SELECT externalTrxId,referenceId,amount FROM debit WHERE subscriber=? ORDER BY rowid', [$id])->fetchAll();
-        $calls = $this->db->query('SELECT externalTrxId,status FROM request WHERE subscriber=? ORDER BY id', [$id])->fetchAll();
-        $messages = $this->db->query('SELECT message FROM sms WHERE subscriber=? ORDER BY id', [$id])->fetchAll(PDO::FETCH_COLUMN);
-        $state = $this->db->query('SELECT state FROM subscription WHERE subscriber=?', [$id])->fetchColumn();
-        return ['subscription' => $state ?: null, 'chargeCount' => count($charges), 'charges' => $charges,
-            'requestCount' => count($calls), 'requestKeys' => count(array_unique(array_column($calls, 'externalTrxId'))),
-            'codes' => array_column($calls, 'status'), 'sms' => $messages, 'smsCount' => count($messages)];
+        if (($this->behavior->find($id)['fault'] ?? null) === 'holdBeforeDebit') {
+            Input::wait(fn () => $this->behavior->find($id)['fault'] !== 'holdBeforeDebit', 45);
+        }
+    }
+
+    private function settleDebit(string $id, string $amount, string $key, int $request): array
+    {
+        $settings = $this->behavior->find($id);
+        $fields = ['externalTrxId' => $key, 'timeStamp' => Input::now()];
+        $code = $this->nextDebitStatus($id, $key, $request, $settings['codes'] ?? [Carrier::SUCCESS]);
+        if ($code === Carrier::SUCCESS) {
+            $reference = sprintf('%032x', $request);
+            $this->debits->recordCharge($key, $id, $amount, $reference, $fields['timeStamp']);
+            if (($settings['fault'] ?? null) !== 'omitReference') {
+                $fields += ['referenceId' => $reference, 'internalTrxId' => $reference];
+            }
+        }
+        $this->debits->finish($request, $code);
+        return [$this->reply($code, $fields), $settings];
+    }
+
+    private function nextDebitStatus(string $id, string $key, int $request, array $codes): string
+    {
+        if ($this->debits->hasCharge($key)) {
+            return Carrier::DUPLICATE_REQUEST;
+        }
+        if ($this->subscribers->isUnregistered($id) || $this->debits->isRevoked($request)) {
+            return Carrier::PERMANENT_CHARGING_ERROR;
+        }
+        $code = array_shift($codes);
+        if ($codes) {
+            $this->behavior->setRemainingCodes($id, $codes);
+        }
+        return $code;
+    }
+
+    private function waitForDebitReply(string $id, array|false $settings): void
+    {
+        if ($settings['hold'] ?? false) {
+            Input::wait(fn () => !$this->behavior->find($id)['hold'], 10);
+        }
+        Problem::check(($settings['fault'] ?? null) !== 'loseReply', 'Response unavailable after processing', 503);
     }
 }

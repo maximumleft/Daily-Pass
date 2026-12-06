@@ -4,6 +4,7 @@
 !composer.lock
 !shared/
 !shared/*.php
+!shared/notifications.sql
 !service/
 !service/*.php
 !service/schema.sql

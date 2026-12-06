@@ -1,0 +1,8 @@
+"the :header request header is :value": "в заголовке запроса :header указано значение :value"
+"the request body is:": "у клиента указано тело запроса:"
+"the request body contains :path": "клиент использует тело запроса из файла :path"
+"I request :path": "клиент делает GET-запрос на :path"
+"I request :path using HTTP :method": "клиент отправляет запрос на :path методом :method"
+"the response code is :code": "API возвращает HTTP-статус :code"
+"the response body contains JSON:": "ответ содержит JSON:"
+"the response body matches:": "тело ответа соответствует регулярному выражению:"

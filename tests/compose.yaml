@@ -14,8 +14,11 @@ services:
     environment:
       UNREGISTER_BLOCKS_PENDING_DEBITS: ${TEST_STOP_BARRIER:-1}
       LD_PRELOAD: /usr/local/lib/clock.so
-      FAKETIME: ${TEST_CLOCK_OFFSET:-+0}
+      TEST_CLOCK_OFFSET: ${TEST_CLOCK_OFFSET:-+0}
+      FAKETIME_TIMESTAMP_FILE: /tmp/test-clock
+      FAKETIME_NO_CACHE: "1"
       FAKETIME_DONT_FAKE_MONOTONIC: "1"
+    command: ["sh", "-ec", 'echo "$$TEST_CLOCK_OFFSET" > /tmp/test-clock && exec sh bin/serve']
     volumes: [metrics:/metrics]
   platform-mock:
     <<: *covered

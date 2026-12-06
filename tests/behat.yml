@@ -7,3 +7,4 @@ default:
     default:
       contexts:
         - Imbo\BehatApiExtension\Context\ApiContext
+        - HttpStepTranslations

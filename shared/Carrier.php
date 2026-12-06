@@ -5,7 +5,15 @@ namespace DailyPass\Shared;
 
 final class Carrier
 {
-    public const OK = ['statusCode' => 'S1000', 'statusDetail' => 'Success'];
+    public const SUCCESS = 'S1000';
+    public const INSUFFICIENT_BALANCE = 'E1326';
+    public const PERMANENT_CHARGING_ERROR = 'E1308';
+    public const DUPLICATE_REQUEST = 'E1337';
+    public const RATE_LIMIT_EXCEEDED = 'E1318';
+    public const REGISTERED = 'REGISTERED';
+    public const UNREGISTERED = 'UNREGISTERED';
+
+    public const OK = ['statusCode' => self::SUCCESS, 'statusDetail' => 'Success'];
 
     private static function secret(string $name): string
     {
@@ -53,21 +61,38 @@ final class Carrier
         ]);
     }
 
+    public static function debit(string $subscriber, string $amount, string $key): array
+    {
+        $result = self::request('/caas/direct/debit', [
+            'subscriberId' => $subscriber,
+            'externalTrxId' => $key,
+            'paymentInstrumentName' => 'Mobile Account',
+            'currency' => 'XTS',
+            'amount' => $amount,
+        ]);
+        if ($result['statusCode'] === self::SUCCESS) {
+            $reference = $result['referenceId'] ?? null;
+            $matchesRequest = ($result['externalTrxId'] ?? null) === $key;
+            Problem::check($matchesRequest && is_string($reference) && $reference !== '', 'Unconfirmed debit');
+        }
+        return $result;
+    }
+
     public static function subscription(string $id, bool $active): void
     {
         $result = self::request('/subscription/send', ['subscriberId' => $id, 'action' => $active ? '1' : '0']);
-        Problem::check($result['statusCode'] === 'S1000'
-            && ($result['subscriptionStatus'] ?? null) === ($active ? 'REGISTERED' : 'UNREGISTERED'), 'Subscription change unconfirmed', 502);
+        Problem::check($result['statusCode'] === self::SUCCESS
+            && ($result['subscriptionStatus'] ?? null) === ($active ? self::REGISTERED : self::UNREGISTERED), 'Subscription change unconfirmed', 502);
     }
 
     public static function sms(string $id, string $message): void
     {
-        Problem::check(self::sendSms($id, $message) === 'S1000', 'Operator rejected SMS', 502);
+        Problem::check(self::sendSms($id, $message) === self::SUCCESS, 'Operator rejected SMS', 502);
     }
 
     public static function smsWasRejected(string $code): bool
     {
-        return in_array($code, ['E1308', 'E1318', 'E1326'], true);
+        return in_array($code, [self::PERMANENT_CHARGING_ERROR, self::RATE_LIMIT_EXCEEDED, self::INSUFFICIENT_BALANCE], true);
     }
 
     public static function sendSms(string $id, string $message): string

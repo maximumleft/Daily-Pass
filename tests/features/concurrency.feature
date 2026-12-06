@@ -1,191 +1,192 @@
-Feature: Concurrent billing, cancellation and restart
+# language: ru
+Функциональность: Одновременное списание, отписка и перезапуск
 
-  Scenario: STOP completes after selection and before the worker reaches the second subscriber
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+  Сценарий: Второй абонент успевает отписаться после отбора подписок и до своей очереди на списание
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:310"}
       """
-    When I request "/subscriptions" using HTTP "POST"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "/subscriptions" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"state":"ACTIVE"}
       """
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:311"}
       """
-    When I request "/subscriptions" using HTTP "POST"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "/subscriptions" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"state":"ACTIVE"}
       """
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:310","hold":true}
       """
-    When I request "http://platform-mock:8080/demo/behavior" using HTTP "POST"
-    Then the response code is "200"
-    When I request "/jobs/overlap" using HTTP "POST"
-    Then the response code is "202"
-    When I request "http://platform-mock:8080/demo/ledger?subscriberId=tel:310&waitForDebit=1"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "http://platform-mock:8080/demo/behavior" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    Когда клиент отправляет запрос на "/jobs/overlap" методом "POST"
+    Тогда API возвращает HTTP-статус "202"
+    Когда клиент делает GET-запрос на "http://platform-mock:8080/demo/ledger?subscriberId=tel:310&waitForDebit=1"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"requestCount":1}
       """
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:311","message":"STOP"}
       """
-    When I request "http://platform-mock:8080/demo/mo" using HTTP "POST"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "http://platform-mock:8080/demo/mo" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"statusCode":"S1000"}
       """
-    When I request "/status?subscriberId=tel:311"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент делает GET-запрос на "/status?subscriberId=tel:311"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"state":"INACTIVE"}
       """
-    When I request "/jobs/overlap-second" using HTTP "POST"
-    Then the response code is "202"
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+    Когда клиент отправляет запрос на "/jobs/overlap-second" методом "POST"
+    Тогда API возвращает HTTP-статус "202"
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:310","hold":false}
       """
-    When I request "http://platform-mock:8080/demo/behavior" using HTTP "POST"
-    Then the response code is "200"
-    When I request "/jobs/overlap?wait=1"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "http://platform-mock:8080/demo/behavior" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    Когда клиент делает GET-запрос на "/jobs/overlap?wait=1"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"state":"DONE"}
       """
-    When I request "/jobs/overlap-second?wait=1"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент делает GET-запрос на "/jobs/overlap-second?wait=1"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"state":"DONE"}
       """
-    When I request "http://platform-mock:8080/demo/ledger?subscriberId=tel:311"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент делает GET-запрос на "http://platform-mock:8080/demo/ledger?subscriberId=tel:311"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"chargeCount":0,"requestCount":0,"smsCount":2}
       """
-    When I request "http://platform-mock:8080/demo/ledger?subscriberId=tel:310"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент делает GET-запрос на "http://platform-mock:8080/demo/ledger?subscriberId=tel:310"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"chargeCount":1,"requestCount":1,"smsCount":2}
       """
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:310","message":"STOP"}
       """
-    When I request "http://platform-mock:8080/demo/mo" using HTTP "POST"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "http://platform-mock:8080/demo/mo" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"statusCode":"S1000"}
       """
 
   @before-restart
-  Scenario: Operator commits a debit while a job is still waiting for the reply
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+  Сценарий: Оператор проводит платёж, пока задача ожидает ответ
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:402"}
       """
-    When I request "/subscriptions" using HTTP "POST"
-    Then the response code is "200"
-    When I request "/jobs/day-one" using HTTP "POST"
-    Then the response code is "202"
-    When I request "/jobs/day-one?wait=1"
-    Then the response body contains JSON:
+    Когда клиент отправляет запрос на "/subscriptions" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    Когда клиент отправляет запрос на "/jobs/day-one" методом "POST"
+    Тогда API возвращает HTTP-статус "202"
+    Когда клиент делает GET-запрос на "/jobs/day-one?wait=1"
+    Тогда ответ содержит JSON:
       """
       {"state":"DONE"}
       """
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:401"}
       """
-    When I request "/subscriptions" using HTTP "POST"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "/subscriptions" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"state":"ACTIVE"}
       """
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:401","hold":true}
       """
-    When I request "http://platform-mock:8080/demo/behavior" using HTTP "POST"
-    Then the response code is "200"
-    When I request "/jobs/in-flight" using HTTP "POST"
-    Then the response code is "202"
-    When I request "http://platform-mock:8080/demo/ledger?subscriberId=tel:401&waitForDebit=1"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "http://platform-mock:8080/demo/behavior" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    Когда клиент отправляет запрос на "/jobs/in-flight" методом "POST"
+    Тогда API возвращает HTTP-статус "202"
+    Когда клиент делает GET-запрос на "http://platform-mock:8080/demo/ledger?subscriberId=tel:401&waitForDebit=1"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"requestCount":1,"chargeCount":1,"smsCount":1}
       """
-    When I request "/audit?subscriberId=tel:401"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент делает GET-запрос на "/audit?subscriberId=tel:401"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"attempts":[{"status":"PENDING"}]}
       """
 
   @after-restart
-  Scenario: The interrupted payment remains auditable after both containers restart
-    When I request "/jobs/in-flight"
-    Then the response body contains JSON:
+  Сценарий: После перезапуска обоих контейнеров прерванная попытка остаётся в журнале
+    Когда клиент делает GET-запрос на "/jobs/in-flight"
+    Тогда ответ содержит JSON:
       """
       {"state":"INTERRUPTED"}
       """
-    Given the "Content-Type" request header is "application/json"
-    And the request body is:
+    Дано в заголовке запроса "Content-Type" указано значение "application/json"
+    И у клиента указано тело запроса:
       """
       {"subscriberId":"tel:401","hold":false}
       """
-    When I request "http://platform-mock:8080/demo/behavior" using HTTP "POST"
-    Then the response code is "200"
-    When I request "/jobs/after-restart" using HTTP "POST"
-    Then the response code is "202"
-    When I request "/jobs/after-restart?wait=1"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент отправляет запрос на "http://platform-mock:8080/demo/behavior" методом "POST"
+    Тогда API возвращает HTTP-статус "200"
+    Когда клиент отправляет запрос на "/jobs/after-restart" методом "POST"
+    Тогда API возвращает HTTP-статус "202"
+    Когда клиент делает GET-запрос на "/jobs/after-restart?wait=1"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"state":"DONE"}
       """
-    When I request "/status?subscriberId=tel:401"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент делает GET-запрос на "/status?subscriberId=tel:401"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"state":"ACTIVE"}
       """
-    When I request "/audit?subscriberId=tel:401"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент делает GET-запрос на "/audit?subscriberId=tel:401"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"attempts":[{"status":"UNKNOWN","sequence":1,"referenceId":null}]}
       """
-    When I request "http://platform-mock:8080/demo/ledger?subscriberId=tel:401"
-    Then the response code is "200"
-    And the response body contains JSON:
+    Когда клиент делает GET-запрос на "http://platform-mock:8080/demo/ledger?subscriberId=tel:401"
+    Тогда API возвращает HTTP-статус "200"
+    И ответ содержит JSON:
       """
       {"requestCount":1,"chargeCount":1,"smsCount":1}
       """
