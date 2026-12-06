@@ -30,7 +30,7 @@ final class LedgerRepository
 
     private function chargesFor(string $id): array
     {
-        return $this->db->query('SELECT externalTrxId,referenceId,amount FROM debit WHERE subscriber=? ORDER BY rowid', [$id])->fetchAll();
+        return $this->db->query('SELECT externalTrxId,referenceId,amount,at FROM debit WHERE subscriber=? ORDER BY rowid', [$id])->fetchAll();
     }
 
     private function requestsFor(string $id): array

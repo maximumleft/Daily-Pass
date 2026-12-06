@@ -26,9 +26,16 @@ final class ChargeAttemptRepository
             VALUES (?,?,?,?,?,?) RETURNING id', [$subscriber, $day, $sequence, $key, self::PENDING, $started])->fetchColumn();
     }
 
-    public function recordResult(int $id, string $code, mixed $reference, ?float $retryAt): void
+    public function chargedOn(string $subscriber, string $day): bool
     {
-        $this->db->query('UPDATE attempt SET status=?,referenceId=?,retryAt=? WHERE id=?', [$code, $reference, $retryAt, $id]);
+        return (bool) $this->db->query('SELECT 1 FROM attempt WHERE subscriber=? AND substr(settledAt, 1, 10)=? LIMIT 1',
+            [$subscriber, $day])->fetchColumn();
+    }
+
+    public function recordResult(int $id, string $code, mixed $reference, ?float $retryAt, ?string $settledAt): void
+    {
+        $this->db->query('UPDATE attempt SET status=?,referenceId=?,retryAt=?,settledAt=? WHERE id=?',
+            [$code, $reference, $retryAt, $settledAt, $id]);
     }
 
     public function recordReceipt(int $id, string $status): void
@@ -49,7 +56,7 @@ final class ChargeAttemptRepository
 
     public function history(string $subscriber, mixed $day): array
     {
-        return $this->db->query('SELECT day,sequence,status,externalTrxId,referenceId,started,retryAt,receipt
+        return $this->db->query('SELECT day,sequence,status,externalTrxId,referenceId,started,retryAt,receipt,settledAt
             FROM attempt WHERE subscriber=? AND (? IS NULL OR day=?) ORDER BY id', [$subscriber, $day, $day])->fetchAll();
     }
 

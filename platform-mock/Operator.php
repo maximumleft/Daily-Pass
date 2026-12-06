@@ -58,24 +58,35 @@ final class Operator
             return $this->reply(Carrier::PERMANENT_CHARGING_ERROR);
         }
         $state = $action === '1' ? Carrier::REGISTERED : Carrier::UNREGISTERED;
-        $this->db->atomic(fn () => $this->changeSubscription($id, $state, $state === Carrier::UNREGISTERED));
-        return $this->reply(Carrier::SUCCESS, ['version' => '1.0', 'requestId' => bin2hex(random_bytes(16)), 'subscriptionStatus' => $state]);
+        $requestId = bin2hex(random_bytes(16));
+        return $this->db->atomic(function () use ($id, $state, $requestId) {
+            $at = Input::now();
+            if ($state === Carrier::REGISTERED) {
+                $renewal = $this->subscribers->exists($id);
+                $this->notifications->openPeriod($id, $requestId, $renewal ? $at : null);
+            }
+            $this->changeSubscription($id, $state, $state === Carrier::UNREGISTERED);
+            return $this->reply(Carrier::SUCCESS, [
+                'version' => '1.0', 'requestId' => $requestId, 'subscriptionStatus' => $state, 'timeStamp' => $at,
+            ]);
+        });
     }
 
-    public function applyNotification(string $id, mixed $event, mixed $timestamp): void
+    public function applyNotification(string $id, mixed $event, mixed $timestamp): ?string
     {
         if (!in_array($event, [Carrier::REGISTERED, Carrier::UNREGISTERED], true)) {
-            return;
+            return null;
         }
         try {
             $at = Input::eventTime($timestamp);
         } catch (Problem) {
-            return;
+            return null;
         }
-        $this->db->atomic(function () use ($id, $event, $at) {
+        return $this->db->atomic(function () use ($id, $event, $at) {
             if ($this->notifications->recordAndCheckIfLatest($id, $event, $at) && !$this->subscribers->explicitlyStopped($id)) {
                 $this->changeSubscription($id, $event, false);
             }
+            return $this->notifications->origin($id, $event, $at);
         });
     }
 
@@ -144,7 +155,8 @@ final class Operator
     {
         $settings = $this->behavior->find($id);
         $fields = ['externalTrxId' => $key, 'timeStamp' => Input::now()];
-        $code = $this->nextDebitStatus($id, $key, $request, $settings['codes'] ?? [Carrier::SUCCESS]);
+        $day = substr($fields['timeStamp'], 0, 10);
+        $code = $this->nextDebitStatus($id, $key, $request, $day, $settings['codes'] ?? [Carrier::SUCCESS]);
         if ($code === Carrier::SUCCESS) {
             $reference = sprintf('%032x', $request);
             $this->debits->recordCharge($key, $id, $amount, $reference, $fields['timeStamp']);
@@ -156,13 +168,16 @@ final class Operator
         return [$this->reply($code, $fields), $settings];
     }
 
-    private function nextDebitStatus(string $id, string $key, int $request, array $codes): string
+    private function nextDebitStatus(string $id, string $key, int $request, string $day, array $codes): string
     {
         if ($this->debits->hasCharge($key)) {
             return Carrier::DUPLICATE_REQUEST;
         }
         if ($this->subscribers->isUnregistered($id) || $this->debits->isRevoked($request)) {
             return Carrier::PERMANENT_CHARGING_ERROR;
+        }
+        if ($this->debits->chargedOn($id, $day)) {
+            return Carrier::RATE_LIMIT_EXCEEDED;
         }
         $code = array_shift($codes);
         if ($codes) {

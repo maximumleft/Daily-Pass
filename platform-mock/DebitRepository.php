@@ -33,6 +33,12 @@ final class DebitRepository
         return (bool) $this->db->query('SELECT 1 FROM debit WHERE externalTrxId=?', [$key])->fetchColumn();
     }
 
+    public function chargedOn(string $subscriber, string $day): bool
+    {
+        return (bool) $this->db->query('SELECT 1 FROM debit WHERE subscriber=? AND substr(at, 1, 10)=? LIMIT 1',
+            [$subscriber, $day])->fetchColumn();
+    }
+
     public function recordCharge(string $key, string $subscriber, string $amount, string $reference, string $time): void
     {
         $this->db->query('INSERT INTO debit(externalTrxId,subscriber,amount,referenceId,at) VALUES (?,?,?,?,?)',

@@ -16,24 +16,43 @@ compose() {
 trap 'compose down -v --remove-orphans' EXIT
 compose build service behat
 compose up -d --wait service
-compose run --rm --no-deps behat --tags @retry-first --format progress
-retry_stage() {
-    compose exec -T service sh -c 'echo "$1" > /tmp/test-clock.next && mv /tmp/test-clock.next /tmp/test-clock' sh "2030-01-01 00:00:$1"
-    compose run --rm --no-deps behat --tags "@retry-$2" --format progress
+phase() {
+    compose run --rm --no-deps behat --tags "@$1" --format progress
 }
-retry_stage 01 second
-retry_stage 02 early
-retry_stage 03 paid
+set_clock() {
+    for component in platform-mock service; do
+        compose exec -T "$component" sh -c 'echo "$1" > /tmp/test-clock.next && mv /tmp/test-clock.next /tmp/test-clock' sh "$1"
+    done
+}
+phase retry-first
+set_clock '2030-01-01 00:00:01'
+phase retry-second
+set_clock '2030-01-01 00:00:02'
+phase retry-early
+set_clock '2030-01-01 00:00:03'
+phase retry-paid
+set_clock '2030-01-01 23:59:59'
+phase settlement-before
+set_clock '2030-01-02 00:00:01'
+phase settlement-after
+export TEST_CLOCK_OFFSET='2030-01-03 00:00:01'
+compose up -d --wait service
+phase settlement-next
+phase redelivery-setup
+compose stop service
+phase redelivery-offline
+compose up -d --wait service
+phase redelivery-online
 export TEST_CLOCK_OFFSET=+0
-compose up -d --no-deps --wait service
-compose run --rm --no-deps behat --tags '~@retry-clock&&~@before-restart&&~@after-restart&&~@storage-outage&&~@next-day&&~@without-barrier' --format progress
+compose up -d --wait service
+compose run --rm --no-deps behat --tags '~@settlement&&~@redelivery&&~@retry-clock&&~@before-restart&&~@after-restart&&~@storage-outage&&~@next-day&&~@without-barrier' --format progress
 compose run --rm --no-deps behat --tags @before-restart --format progress
 compose restart service
 compose restart platform-mock
 compose up -d --wait service
 compose run --rm --no-deps behat --tags @after-restart --format progress
 export TEST_CLOCK_OFFSET=+1d
-compose up -d --no-deps --wait service
+compose up -d --wait service
 compose run --rm --no-deps behat --tags @next-day --format progress
 export TEST_STOP_BARRIER=0
 compose up -d --no-deps --wait service

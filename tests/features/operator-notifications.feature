@@ -204,7 +204,7 @@
     Дано в заголовке запроса "Content-Type" указано значение "application/json"
     И у клиента указано тело запроса:
       """
-      {"subscriberId":"tel:8813","status":"UNREGISTERED","timeStamp":"2026-03-01T10:00:00Z"}
+      {"subscriberId":"tel:8813","status":"UNREGISTERED"}
       """
     Когда клиент отправляет запрос на "http://platform-mock:8080/demo/notify" методом "POST"
     Тогда API возвращает HTTP-статус "200"

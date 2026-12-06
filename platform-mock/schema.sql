@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS debit (
     externalTrxId TEXT PRIMARY KEY, subscriber TEXT NOT NULL, amount TEXT NOT NULL,
     referenceId TEXT NOT NULL UNIQUE, at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS debits_by_settlement_day ON debit(subscriber, substr(at, 1, 10));
 CREATE TABLE IF NOT EXISTS request (
     id INTEGER PRIMARY KEY, subscriber TEXT NOT NULL, externalTrxId TEXT NOT NULL, status TEXT NOT NULL
 );

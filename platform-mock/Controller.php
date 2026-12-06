@@ -65,7 +65,7 @@ final class Controller
             'timeStamp' => $body['timeStamp'] ?? Input::now(),
             'frequency' => 'DAILY',
         ];
-        $this->operator->applyNotification($notification['subscriberId'], $notification['status'], $notification['timeStamp']);
+        $notification['subscriptionRequestId'] = $this->operator->applyNotification($notification['subscriberId'], $notification['status'], $notification['timeStamp']);
         return $this->callback('subscription', $notification);
     }
 

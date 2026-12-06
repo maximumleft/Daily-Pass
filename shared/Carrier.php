@@ -74,15 +74,18 @@ final class Carrier
             $reference = $result['referenceId'] ?? null;
             $matchesRequest = ($result['externalTrxId'] ?? null) === $key;
             Problem::check($matchesRequest && is_string($reference) && $reference !== '', 'Unconfirmed debit');
+            $result['settledAt'] = Input::eventTime($result['timeStamp'] ?? null);
         }
         return $result;
     }
 
-    public static function subscription(string $id, bool $active): void
+    public static function subscription(string $id, bool $active): array
     {
         $result = self::request('/subscription/send', ['subscriberId' => $id, 'action' => $active ? '1' : '0']);
         Problem::check($result['statusCode'] === self::SUCCESS
+            && is_string($result['requestId'] ?? null) && $result['requestId'] !== ''
             && ($result['subscriptionStatus'] ?? null) === ($active ? self::REGISTERED : self::UNREGISTERED), 'Subscription change unconfirmed', 502);
+        return $result;
     }
 
     public static function sms(string $id, string $message): void

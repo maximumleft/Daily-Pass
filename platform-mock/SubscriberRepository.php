@@ -16,6 +16,11 @@ final class SubscriberRepository
             [$subscriber, $state, (int) $stopped]);
     }
 
+    public function exists(string $subscriber): bool
+    {
+        return (bool) $this->db->query('SELECT 1 FROM subscription WHERE subscriber=?', [$subscriber])->fetchColumn();
+    }
+
     public function explicitlyStopped(string $subscriber): bool
     {
         return (bool) $this->db->query('SELECT stopped FROM subscription WHERE subscriber=?', [$subscriber])->fetchColumn();

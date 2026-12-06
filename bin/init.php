@@ -17,6 +17,10 @@ if ($component === 'platform-mock') {
                 UPDATE subscription SET stopped=1 WHERE state='UNREGISTERED';
                 PRAGMA user_version=1;");
         }
+        if ((int) $db->query('PRAGMA user_version')->fetchColumn() === 1) {
+            $db->script("ALTER TABLE notification ADD COLUMN requestId TEXT NOT NULL DEFAULT '';
+                PRAGMA user_version=2;");
+        }
     });
 }
 if ($component === 'service') {
@@ -31,6 +35,12 @@ if ($component === 'service') {
                 UPDATE subscriber SET goodbye='PENDING' WHERE state='STOPPING';
                 UPDATE subscriber SET goodbye='UNCONFIRMED' WHERE state='INACTIVE';
                 PRAGMA user_version=1;");
+        }
+        if ((int) $db->query('PRAGMA user_version')->fetchColumn() === 1) {
+            $db->script("ALTER TABLE notification ADD COLUMN requestId TEXT NOT NULL DEFAULT '';
+                ALTER TABLE attempt ADD COLUMN settledAt TEXT;
+                CREATE INDEX attempts_by_settlement_day ON attempt(subscriber, substr(settledAt, 1, 10));
+                PRAGMA user_version=2;");
         }
     });
     (new JobRepository($db))->interruptRunning();

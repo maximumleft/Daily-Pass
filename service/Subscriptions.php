@@ -38,10 +38,21 @@ final class Subscriptions
             }
             Problem::check($state !== SubscriberRepository::WELCOME_UNCONFIRMED, 'Welcome SMS outcome requires reconciliation', 503);
             if ($state !== SubscriberRepository::ACTIVATING) {
-                Carrier::subscription($id, true);
-                $this->setStateAndGoodbyeStatus($id, SubscriberRepository::ACTIVATING, null);
+                $this->startRegistration($id, $state !== null);
             }
             $this->sendWelcome($id);
+        });
+    }
+
+    private function startRegistration(string $id, bool $renewal): void
+    {
+        $started = Input::now();
+        $confirmation = Carrier::subscription($id, true);
+        $at = $renewal ? Input::eventTime($confirmation['timeStamp'] ?? $started) : null;
+        $this->db->atomic(function () use ($id, $confirmation, $at) {
+            $this->notifications->openPeriod($id, $confirmation['requestId'], $at);
+            $this->subscribers->changeState($id, SubscriberRepository::ACTIVATING, Input::now());
+            $this->subscribers->setGoodbyeStatus($id, null);
         });
     }
 
@@ -55,14 +66,6 @@ final class Subscriptions
             $this->subscribers->changeState($id, SubscriberRepository::ACTIVATING, Input::now());
         }
         Problem::check($code === Carrier::SUCCESS, 'Operator did not confirm welcome SMS', 502);
-    }
-
-    private function setStateAndGoodbyeStatus(string $id, string $state, ?string $goodbye): void
-    {
-        $this->db->atomic(function () use ($id, $state, $goodbye) {
-            $this->subscribers->changeState($id, $state, Input::now());
-            $this->subscribers->setGoodbyeStatus($id, $goodbye);
-        });
     }
 
     public function stop(string $id): void
@@ -82,7 +85,10 @@ final class Subscriptions
         if (($subscriber['goodbye'] ?? null) !== null) {
             return $subscriber;
         }
-        $this->setStateAndGoodbyeStatus($id, SubscriberRepository::STOPPING, self::GOODBYE_PENDING);
+        $this->db->atomic(function () use ($id) {
+            $this->subscribers->changeState($id, SubscriberRepository::STOPPING, Input::now());
+            $this->subscribers->setGoodbyeStatus($id, self::GOODBYE_PENDING);
+        });
         return $this->subscribers->find($id);
     }
 
@@ -116,14 +122,16 @@ final class Subscriptions
         $event = $body['status'] ?? null;
         Problem::check(in_array($event, [Carrier::REGISTERED, Carrier::UNREGISTERED], true), 'Unsupported subscription event');
         $at = Input::eventTime($body['timeStamp'] ?? null);
-        $this->locked($id, function () use ($id, $event, $at) {
-            $this->db->atomic(fn () => $this->applyNotification($id, $event, $at));
+        $origin = $body['subscriptionRequestId'] ?? null;
+        Problem::check($origin === null || is_string($origin), 'Invalid subscription request ID');
+        $this->locked($id, function () use ($id, $event, $at, $origin) {
+            $this->db->atomic(fn () => $this->applyNotification($id, $event, $at, $origin));
         });
     }
 
-    private function applyNotification(string $id, string $event, string $at): void
+    private function applyNotification(string $id, string $event, string $at, ?string $origin): void
     {
-        if (!$this->notifications->recordAndCheckIfLatest($id, $event, $at)) {
+        if (!$this->notifications->recordAndCheckIfLatest($id, $event, $at, $origin)) {
             return;
         }
         $subscriber = $this->subscribers->find($id);

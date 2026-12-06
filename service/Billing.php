@@ -91,7 +91,9 @@ final class Billing
 
     private function canChargeToday(string $subscriber, string $day): bool
     {
-        return $this->subscribers->find($subscriber)['state'] === SubscriberRepository::ACTIVE && $day === gmdate('Y-m-d');
+        return $day === gmdate('Y-m-d')
+            && $this->subscribers->find($subscriber)['state'] === SubscriberRepository::ACTIVE
+            && !$this->attempts->chargedOn($subscriber, $day);
     }
 
     private function retryIsDue(array $previous): bool
@@ -120,7 +122,7 @@ final class Billing
     {
         $this->db->atomic(function () use ($subscriber, $attempt, $result, $retryAt) {
             $code = $result['statusCode'];
-            $this->attempts->recordResult($attempt, $code, $result['referenceId'] ?? null, $retryAt);
+            $this->attempts->recordResult($attempt, $code, $result['referenceId'] ?? null, $retryAt, $result['settledAt'] ?? null);
             if ($code === Carrier::PERMANENT_CHARGING_ERROR) {
                 $this->subscribers->changeState($subscriber, SubscriberRepository::SUSPENDED, Input::now());
             }

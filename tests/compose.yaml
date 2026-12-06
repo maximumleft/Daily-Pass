@@ -4,6 +4,13 @@ x-covered: &covered
     context: .
     target: coverage
 
+x-clock: &clock
+  LD_PRELOAD: /usr/local/lib/clock.so
+  TEST_CLOCK_OFFSET: ${TEST_CLOCK_OFFSET:-+0}
+  FAKETIME_TIMESTAMP_FILE: /tmp/test-clock
+  FAKETIME_NO_CACHE: "1"
+  FAKETIME_DONT_FAKE_MONOTONIC: "1"
+
 services:
   credentials:
     <<: *covered
@@ -13,19 +20,21 @@ services:
     <<: *covered
     environment:
       UNREGISTER_BLOCKS_PENDING_DEBITS: ${TEST_STOP_BARRIER:-1}
-      LD_PRELOAD: /usr/local/lib/clock.so
-      TEST_CLOCK_OFFSET: ${TEST_CLOCK_OFFSET:-+0}
-      FAKETIME_TIMESTAMP_FILE: /tmp/test-clock
-      FAKETIME_NO_CACHE: "1"
-      FAKETIME_DONT_FAKE_MONOTONIC: "1"
-    command: ["sh", "-ec", 'echo "$$TEST_CLOCK_OFFSET" > /tmp/test-clock && exec sh bin/serve']
+      <<: *clock
+    command: &start-with-clock ["sh", "-ec", 'echo "$$TEST_CLOCK_OFFSET" > /tmp/test-clock && exec sh bin/serve']
     volumes: [metrics:/metrics]
   platform-mock:
     <<: *covered
+    environment: *clock
+    command: *start-with-clock
     volumes: [metrics:/metrics]
   behat:
     image: daily-pass-behat:local
     configs:
+      - source: untagged-unregistration
+        target: /fixtures/old-unregistration.json
+      - source: second-key
+        target: /fixtures/second-key.json
       - source: debit-request
         target: /fixtures/debit.json
       - source: invalid-recipient
@@ -41,6 +50,12 @@ volumes:
   metrics:
 
 configs:
+  untagged-unregistration:
+    content: |
+      {"applicationId":"${APPLICATION_ID}","subscriberId":"tel:8844","status":"UNREGISTERED","timeStamp":"2030-01-03T00:00:00.900000Z","frequency":"DAILY","version":"1.0"}
+  second-key:
+    content: |
+      {"applicationId":"${APPLICATION_ID}","password":"${CARRIER_PASSWORD}","externalTrxId":"another-settlement-key","subscriberId":"tel:8845","paymentInstrumentName":"Mobile Account","amount":"5.00","currency":"XTS"}
   debit-request:
     content: |
       {"applicationId":"${APPLICATION_ID}","password":"${CARRIER_PASSWORD}","externalTrxId":"demo-replay","subscriberId":"alias-replay","paymentInstrumentName":"Mobile Account","amount":"5.00","currency":"XTS"}
